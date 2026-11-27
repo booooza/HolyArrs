@@ -387,14 +387,22 @@ for (const [width, height] of [[1366, 768], [1280, 800], [375, 844]]) {
 			{ ...base, id: 'not-yet', version: '1.0.0', installed: false, running: false, enabled: false, needs_app: '9.9.0' },
 			{ ...base, id: 'failed-start', version: '1.0.0', installed: true, installed_version: '1.0.0', running: false, enabled: false, disabled_reason: 'stopped on its own (exit status 1)' },
 			{ ...base, id: 'stopped', version: '1.0.0', installed: true, installed_version: '1.0.0', running: false, enabled: false, disabled_reason: 'stopped by the owner' },
-			{ id: 'needs-folder', version: '1.0.0', installed: true, installed_version: '1.0.0', running: false, enabled: false, access: { hosts: [], actions: [], folders: [{ name: 'media', mode: 'read', required: true, why: 'reads your films' }, { name: 'cache', mode: 'read_write' }] } }
+			{ id: 'needs-folder', version: '1.0.0', installed: true, installed_version: '1.0.0', running: false, enabled: false, access: { hosts: [], actions: [], folders: [{ name: 'media', mode: 'read', required: true, why: 'reads your films' }, { name: 'cache', mode: 'read_write' }, { name: 'scratch', mode: 'read' }] } }
 		);
 		let hold: (() => void) | null = null;
+		let savedFolders: Record<string, string> | undefined;
 		await page.route('**/api/v1/plugins**', async (route) => {
 			const r = route.request();
 			if (r.method() === 'GET') return route.fulfill({ json: ov });
 			const id = new URL(r.url()).pathname.split('/')[4];
 			const p = ov.plugins.find((x) => x.id === id)!;
+			if (r.url().endsWith('/approve')) {
+				const { folders } = r.postDataJSON() as { folders: Record<string, string> };
+				savedFolders = folders;
+				const grants = Object.fromEntries(Object.entries(folders).filter(([, path]) => path).map(([name, path]) => [name, { path }]));
+				Object.assign(p, { grants });
+				return route.fulfill({ json: { ok: true } });
+			}
 			// The action waits until the test lets it go, so the card can be read while it runs.
 			await new Promise<void>((done) => (hold = done));
 			if (r.url().endsWith('/stop')) Object.assign(p, { running: false, enabled: false, disabled_reason: 'stopped by the owner' });
@@ -468,17 +476,36 @@ for (const [width, height] of [[1366, 768], [1280, 800], [375, 844]]) {
 		await expect(panel.getByTestId('plugin-hint')).toContainText('stopped on its own');
 		await noSidewaysScroll(page);
 		await page.screenshot({ path: test.info().outputPath(`states-dialog-${width}.png`) });
-		// Folders: Start waits for the required one, each box hints its own path, and the why sits on its own line.
+		// Folders: required and chosen folders stay visible. Add an optional folder only when needed.
 		await page.evaluate(() => (location.hash = 'needs-folder'));
 		await expect(panel).toHaveAttribute('data-id', 'needs-folder');
 		await expect(panel.getByTestId('plugin-main-start')).toBeDisabled();
 		await expect(panel.getByTestId('plugin-folder-media')).toHaveAttribute('placeholder', '/data/media');
-		await expect(panel.getByTestId('plugin-folder-cache')).toHaveAttribute('placeholder', '/data/cache');
+		const cache = panel.getByTestId('plugin-folder-cache');
+		const scratch = panel.getByTestId('plugin-folder-scratch');
+		const addFolder = panel.getByRole('button', { name: 'Add folder', exact: true });
+		await expect(cache).toHaveCount(0);
+		await expect(scratch).toHaveCount(0);
 		const lab = panel.locator('.approve .lab').first(), why = panel.locator('.approve .why').first();
 		expect((await why.boundingBox())!.y).toBeGreaterThanOrEqual((await lab.boundingBox())!.y + (await lab.boundingBox())!.height - 1);
 		await noSidewaysScroll(page);
 		await panel.getByTestId('plugin-approve').scrollIntoViewIfNeeded();
 		await page.screenshot({ path: test.info().outputPath(`folders-dialog-${width}.png`) });
+		await addFolder.click();
+		await expect(cache).toHaveAttribute('placeholder', '/data/cache');
+		await expect(cache).toBeFocused();
+		await expect(scratch).toHaveCount(0);
+		await expect(panel.getByTestId('plugin-approve-save')).toBeDisabled();
+		await panel.getByTestId('plugin-folder-media').fill('/media/movies');
+		await cache.fill('/archive');
+		await panel.getByTestId('plugin-approve-save').click();
+		await expect.poll(() => savedFolders).toEqual({ media: '/media/movies', cache: '/archive', scratch: '' });
+		await page.reload();
+		await expect(cache).toHaveValue('/archive');
+		await expect(scratch).toHaveCount(0);
+		await addFolder.click();
+		await expect(scratch).toBeFocused();
+		await expect(addFolder).toHaveCount(0);
 		await page.context().close();
 	});
 }

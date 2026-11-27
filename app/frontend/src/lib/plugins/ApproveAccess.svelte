@@ -1,6 +1,7 @@
 <script lang="ts">
 	// What an installed plugin may reach that the owner chooses: a real folder for each folder it asks for, hosts of the owner's own
 	// (Tailscale: a self-hosted Headscale; a bot-check plugin: their FlareSolverr), and the OK for an update that asks for more. Nothing is granted until saved.
+	import { tick } from 'svelte';
 	import { t } from '#lib/core/i18n/i18n.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -17,6 +18,7 @@
 	const warns = $derived(scopeWarnings(p.scope_groups));
 	const ownHosts = $derived(takesOwnerHosts(p));
 	let paths = $state<Record<string, string>>({});
+	let addedFolders = $state<string[]>([]);
 	let hosts = $state('');
 	let busy = $state(false);
 	// The owner's caps for this plugin; an empty box keeps what it asks for.
@@ -24,11 +26,23 @@
 	let limits = $state<Record<string, string>>({});
 	$effect(() => {
 		paths = Object.fromEntries(folders.map((f) => [f.name, p.grants?.[f.name]?.path ?? '']));
+		addedFolders = [];
 		hosts = (p.owner_hosts ?? []).join(', ');
 		limits = Object.fromEntries(limitKeys.map(([k]) => [k, String(p.owner_limits?.[k] ?? '')]));
 	});
+	const visibleFolders = $derived(folders.filter((f) => f.required || !!p.grants?.[f.name]?.path || addedFolders.includes(f.name)));
+	const nextFolder = $derived(folders.find((f) => !visibleFolders.includes(f)));
+	const folderInputId = (name: string) => `approve-${p.id}-folder-${encodeURIComponent(name)}`;
 	const missing = $derived(folders.some((f) => f.required && !paths[f.name]?.trim()));
 	const shown = $derived(!!p.installed);
+
+	async function addFolder() {
+		if (!nextFolder) return;
+		const name = nextFolder.name;
+		addedFolders.push(name);
+		await tick();
+		document.getElementById(folderInputId(name))?.focus();
+	}
 
 	async function save() {
 		if (busy || missing) return;
@@ -65,13 +79,16 @@
 		<!-- The red warnings (network.forward and the like) show where the access is approved too, not only in the details. -->
 		{#each warns as w (w)}<p class="small warn" role="note" data-testid="approve-warning"><Icon name="alert" size={15} /><span>{w}</span></p>{/each}
 		{#if folders.length || ownHosts}<div class="boxes">
-		{#each folders as f (f.name)}
+		{#each visibleFolders as f (f.name)}
 			<label class="row">
 				<span class="small lab">{folderLabel(f)}</span>
 				{#if f.why}<span class="xs muted why">{t('plugins.folderWhy', { why: f.why })}</span>{/if}
-				<input class="input" type="text" dir="ltr" spellcheck="false" autocomplete="off" placeholder={`/data/${f.name}`} bind:value={paths[f.name]} data-testid={`plugin-folder-${f.name}`} />
+				<input id={folderInputId(f.name)} class="input" type="text" dir="ltr" spellcheck="false" autocomplete="off" placeholder={`/data/${f.name}`} bind:value={paths[f.name]} data-testid={`plugin-folder-${f.name}`} />
 			</label>
 		{/each}
+		{#if nextFolder}
+			<div class="wide"><Button icon="plus" size="sm" disabled={busy} onclick={addFolder}>{t('welcome.folders.addFolder')}</Button></div>
+		{/if}
 		{#if ownHosts}
 			<label class="row wide">
 				<span class="small lab">{t('plugins.ownerHosts')}<span class="xs muted"> · {t('plugins.ownerHostsHelp')}</span></span>
